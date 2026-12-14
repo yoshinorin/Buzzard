@@ -36,3 +36,4 @@ appsettings.Local.json
 *.secrets.json
 secrets/
 .claude
+*.log
