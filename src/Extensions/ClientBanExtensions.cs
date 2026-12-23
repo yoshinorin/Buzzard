@@ -21,7 +21,7 @@ public static class ClientBanExtensions
                 config => config.IPv4Prefix is > 0 and <= 32 && config.IPv6Prefix is > 0 and <= 128,
                 "Firewall:ClientBan:IPv4Prefix must be 1-32 and IPv6Prefix must be 1-128.")
             .Validate(
-                config => config.Mode == ClientBanMode.Disabled || config.Rules.Length > 0,
+                config => config.Mode == FirewallMode.Disabled || config.Rules.Length > 0,
                 "Firewall:ClientBan:Rules must not be empty unless Mode is Disabled. Settings of v1 must be migrated to Rules.")
             .Validate(
                 config => config.Rules.All(rule => !string.IsNullOrWhiteSpace(rule.Name))
@@ -46,7 +46,7 @@ public static class ClientBanExtensions
     {
         // Resolve options at startup so that invalid settings fail fast.
         var config = app.Services.GetRequiredService<IOptions<ClientBanConfig>>().Value;
-        if (config.Mode == ClientBanMode.Disabled)
+        if (config.Mode == FirewallMode.Disabled)
         {
             return app;
         }

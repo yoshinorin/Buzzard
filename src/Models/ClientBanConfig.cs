@@ -1,12 +1,5 @@
 namespace Buzzard.Models;
 
-public enum ClientBanMode
-{
-    Disabled,
-    Observe,
-    Enforce,
-}
-
 public enum ClientBanRuleType
 {
     Error,
@@ -15,7 +8,7 @@ public enum ClientBanRuleType
 
 public class ClientBanConfig
 {
-    public ClientBanMode Mode { get; set; } = ClientBanMode.Disabled;
+    public FirewallMode Mode { get; set; } = FirewallMode.Disabled;
     public int MaxTrackedClients { get; set; } = 10000;
     public int GlobalSafetyThreshold { get; set; } = 10;
     public int GlobalSafetyWindowSeconds { get; set; } = 60;
@@ -24,7 +17,7 @@ public class ClientBanConfig
     public int IPv6Prefix { get; set; } = 64;
     public ClientBanRuleConfig[] Rules { get; set; } = [];
 
-    public ClientBanMode GetMode(ClientBanRuleConfig rule) => rule.Mode ?? Mode;
+    public FirewallMode GetMode(ClientBanRuleConfig rule) => rule.Mode ?? Mode;
 }
 
 public class ClientBanRuleConfig
@@ -35,7 +28,7 @@ public class ClientBanRuleConfig
 
     public string Name { get; set; } = "";
     public ClientBanRuleType? Type { get; set; }
-    public ClientBanMode? Mode { get; set; }
+    public FirewallMode? Mode { get; set; }
     public int Threshold { get; set; } = 20;
     public int WindowSeconds { get; set; } = 10;
     public int BanSeconds { get; set; } = 600;

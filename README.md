@@ -9,6 +9,7 @@ A firewall-enabled reverse proxy server built with .NET Kestrel and YARP (Yet An
 * Reverse proxy powered by YARP
 * Path-based request filtering (allow/deny by prefix, suffix, or contains)
 * User-Agent based request filtering (allow/deny by prefix, suffix, or contains)
+* Header based request filtering (presence, text, or version comparison)
 * OpenTelemetry support (logging, metrics, tracing)
 
 ## Requirements

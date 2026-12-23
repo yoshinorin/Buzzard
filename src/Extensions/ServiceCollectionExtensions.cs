@@ -14,6 +14,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(firewallConfig.UserAgent);
         services.AddSingleton<IPathValidator, PathValidator>();
         services.AddSingleton<IUserAgentValidator, UserAgentValidator>();
+        services.AddHeaderRules(configuration);
 
         var requestLoggingConfig = configuration.GetSection("RequestLogging").Get<RequestLoggingConfig>() ?? new RequestLoggingConfig();
         services.AddSingleton(requestLoggingConfig);

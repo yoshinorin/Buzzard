@@ -154,7 +154,7 @@ public class ClientBanStoreTests
     [Fact]
     public void FindBlockingRule_IgnoresObserveRules()
     {
-        var store = CreateStore(config => config.Rules[ErrorRuleIndex].Mode = ClientBanMode.Observe);
+        var store = CreateStore(config => config.Rules[ErrorRuleIndex].Mode = FirewallMode.Observe);
         RecordErrors(store, "203.0.113.1", 3);
 
         Assert.Null(store.FindBlockingRule("203.0.113.1"));
@@ -163,7 +163,7 @@ public class ClientBanStoreTests
     [Fact]
     public void BanByOneRule_DoesNotAffectOtherRules()
     {
-        var store = CreateStore(config => config.Rules[ErrorRuleIndex].Mode = ClientBanMode.Observe);
+        var store = CreateStore(config => config.Rules[ErrorRuleIndex].Mode = FirewallMode.Observe);
         RecordErrors(store, "203.0.113.1", 3);
         for (var i = 0; i < 3; i++)
         {
@@ -192,7 +192,7 @@ public class ClientBanStoreTests
     {
         var config = new ClientBanConfig
         {
-            Mode = ClientBanMode.Enforce,
+            Mode = FirewallMode.Enforce,
             Rules =
             [
                 new ClientBanRuleConfig { Name = "errors", Type = ClientBanRuleType.Error, Threshold = 3, WindowSeconds = 10, BanSeconds = 600 },

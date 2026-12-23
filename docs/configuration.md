@@ -137,6 +137,81 @@ Configure firewall rules to allow/deny requests:
 - The query string is not part of the path, so `/robots.txt?x=1` is also exempt.
 - Path rules are still applied to exempt paths.
 
+### Header Rules
+
+Blocks requests by any request header, for example headless browsers or old browser versions. Rules are applied after `Path` and `UserAgent` rules.
+
+```json
+"Firewall": {
+  "Header": {
+    "Mode": "Observe",
+    "ExemptPaths": ["/robots.txt"],
+    "Rules": [
+      {
+        "Name": "headless",
+        "Conditions": [
+          { "Header": "Sec-CH-UA", "Contains": "HeadlessChrome" }
+        ]
+      },
+      {
+        "Name": "old-chromium",
+        "Conditions": [
+          { "Header": "Sec-CH-UA", "Brand": "Chromium", "LessThan": 120 }
+        ]
+      },
+      {
+        "Name": "old-chrome-user-agent",
+        "Conditions": [
+          { "Header": "User-Agent", "Pattern": "Chrome/(\\d+)", "LessThan": 89 }
+        ]
+      },
+      {
+        "Name": "chrome-without-client-hints",
+        "Mode": "Observe",
+        "Conditions": [
+          { "Header": "User-Agent", "Pattern": "Chrome/(\\d+)", "GreaterThanOrEqual": 89 },
+          { "Header": "Sec-CH-UA", "Exists": false }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Configuration options:
+
+- `Mode`: `Disabled` (default), `Observe` (logs requests that would be blocked without blocking them) or `Enforce` (blocks them with `403 Forbidden`). It is the default for every rule. When `Disabled`, all rules are disabled.
+- `ExemptPaths`: Paths where header rules are not applied. Matched in the same way as [User-Agent Exempt Paths](#user-agent-exempt-paths), but configured separately.
+- `Rules`: Required unless `Mode` is `Disabled`. A request is blocked when it matches any `Enforce` rule.
+
+Rule options:
+
+- `Name`: Name of the rule, shown in logs. Required and must be unique (case-insensitive).
+- `Mode`: Overrides `Mode` for this rule.
+- `Conditions`: Required. The rule matches when all conditions are satisfied.
+
+Condition options (`Header` and exactly one of `Exists`, `Contains`, `Pattern` or `Brand` are required):
+
+- `Header`: Header name, case-insensitive.
+- `Exists`: `true` if the header must be present, `false` if it must be missing. An empty header is treated as missing.
+- `Contains`: Text that the header must contain, case-insensitive.
+- `Pattern`: Regular expression, case-insensitive. The first capture group of the first match is compared as an integer. Lookarounds and backreferences are not supported.
+- `Brand`: Brand name in `Sec-CH-UA` or `Sec-CH-UA-Full-Version-List`, case-insensitive. Its major version is compared.
+- `LessThan` / `GreaterThanOrEqual`: Comparison for `Pattern` or `Brand`. At least one is required. When both are set, both must be satisfied. When no number can be extracted, the condition is not satisfied.
+
+Invalid settings cause a startup error.
+
+**Note**:
+
+- Headers can be spoofed by clients, so these rules only reduce unsophisticated bots.
+- Firefox and Safari do not send `Sec-CH-UA`, and Chromium-based browsers send it only over HTTPS (since version 89). Do not block requests only because it is missing. A proxy in front of Buzzard may also remove it.
+- `UserAgent.Allow` does not exempt requests from header rules.
+- As with `ClientBan`, define `Rules` in a single configuration source because arrays are merged by index.
+
+Matches are logged at `Warning` level with `Rule` set to `Header:<rule name>`, as `Request blocked by Header` or `Request would be blocked by Header` (`Observe`). `403` responses are also counted by [Client Ban](#client-ban) `Error` rules that count `403`.
+
+Run new rules in `Observe` mode first and confirm that legitimate users are not detected before switching to `Enforce`.
+
 ### Client Ban
 
 Temporarily blocks clients that exceed the conditions of any rule, for example clients that receive many error responses (scanners probing for files) or send many page requests (crawlers fetching every article).

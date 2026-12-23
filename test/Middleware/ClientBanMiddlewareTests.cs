@@ -160,7 +160,7 @@ public class ClientBanMiddlewareTests
     [Fact]
     public async Task ObserveMode_DoesNotBlock()
     {
-        var middleware = CreateMiddleware(config => config.Mode = ClientBanMode.Observe);
+        var middleware = CreateMiddleware(config => config.Mode = FirewallMode.Observe);
         await SendErrorsAsync(middleware, 3);
 
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
@@ -401,7 +401,7 @@ public class ClientBanMiddlewareTests
     {
         var middleware = CreateMiddleware(config =>
         {
-            ErrorRule(config).Mode = ClientBanMode.Observe;
+            ErrorRule(config).Mode = FirewallMode.Observe;
             AddRequestRule(config);
         });
         await SendErrorsAsync(middleware, 3, path: "/missing.png");
@@ -416,8 +416,8 @@ public class ClientBanMiddlewareTests
     {
         var middleware = CreateMiddleware(config =>
         {
-            config.Mode = ClientBanMode.Observe;
-            ErrorRule(config).Mode = ClientBanMode.Enforce;
+            config.Mode = FirewallMode.Observe;
+            ErrorRule(config).Mode = FirewallMode.Enforce;
         });
         await SendErrorsAsync(middleware, 3);
 
@@ -427,7 +427,7 @@ public class ClientBanMiddlewareTests
     [Fact]
     public async Task DisabledRule_IsNotCounted()
     {
-        var middleware = CreateMiddleware(config => ErrorRule(config).Mode = ClientBanMode.Disabled);
+        var middleware = CreateMiddleware(config => ErrorRule(config).Mode = FirewallMode.Disabled);
         await SendErrorsAsync(middleware, 3);
 
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
@@ -479,7 +479,7 @@ public class ClientBanMiddlewareTests
     {
         var config = new ClientBanConfig
         {
-            Mode = ClientBanMode.Enforce,
+            Mode = FirewallMode.Enforce,
             GlobalSafetyThreshold = 2,
             GlobalSafetyWindowSeconds = 60,
             Rules = [CreateRule("errors", ClientBanRuleType.Error)],

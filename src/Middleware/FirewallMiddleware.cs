@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Buzzard.Extensions;
+using Buzzard.Models;
 using Buzzard.Services;
 
 namespace Buzzard.Middleware;
@@ -10,6 +11,7 @@ public class FirewallMiddleware
     private readonly ILogger<FirewallMiddleware> _logger;
     private readonly IPathValidator _pathValidator;
     private readonly IUserAgentValidator _userAgentValidator;
+    private readonly IHeaderValidator _headerValidator;
     private readonly RequestLogScope _requestLogScope;
 
     public FirewallMiddleware(
@@ -17,12 +19,14 @@ public class FirewallMiddleware
         ILogger<FirewallMiddleware> logger,
         IPathValidator pathValidator,
         IUserAgentValidator userAgentValidator,
+        IHeaderValidator headerValidator,
         RequestLogScope requestLogScope)
     {
         _next = next;
         _logger = logger;
         _pathValidator = pathValidator;
         _userAgentValidator = userAgentValidator;
+        _headerValidator = headerValidator;
         _requestLogScope = requestLogScope;
     }
 
@@ -53,6 +57,22 @@ public class FirewallMiddleware
             using (_requestLogScope.Begin(_logger, context, request, ("Rule", userAgentRule)))
             {
                 _logger.LogWarning("Request blocked by UserAgent: {Ip} {Method} {Path} {UserAgent}", ip, method, path, userAgent);
+            }
+            await RejectAsync(context);
+            return;
+        }
+
+        var headerMatches = _headerValidator.IsPathExempt(request.Path) ? [] : _headerValidator.FindMatches(context.Request.Headers);
+        foreach (var match in headerMatches)
+        {
+            using (_requestLogScope.Begin(_logger, context, request, ("Rule", match.Rule)))
+            {
+                if (match.Mode == FirewallMode.Observe)
+                {
+                    _logger.LogWarning("Request would be blocked by Header: {Ip} {Method} {Path} {UserAgent}", ip, method, path, userAgent);
+                    continue;
+                }
+                _logger.LogWarning("Request blocked by Header: {Ip} {Method} {Path} {UserAgent}", ip, method, path, userAgent);
             }
             await RejectAsync(context);
             return;

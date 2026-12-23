@@ -15,6 +15,7 @@ public class FirewallMiddlewareTests
     private readonly Mock<ILogger<FirewallMiddleware>> _mockLogger;
     private readonly Mock<IPathValidator> _mockPathValidator;
     private readonly Mock<IUserAgentValidator> _mockUserAgentValidator;
+    private readonly Mock<IHeaderValidator> _mockHeaderValidator;
     private readonly FirewallMiddleware _middleware;
     private readonly List<Dictionary<string, object?>> _scopes = [];
 
@@ -29,12 +30,14 @@ public class FirewallMiddlewareTests
             .Returns(Mock.Of<IDisposable>());
         _mockPathValidator = new Mock<IPathValidator>();
         _mockUserAgentValidator = new Mock<IUserAgentValidator>();
+        _mockHeaderValidator = new Mock<IHeaderValidator>();
 
         _middleware = new FirewallMiddleware(
             _mockNext.Object,
             _mockLogger.Object,
             _mockPathValidator.Object,
             _mockUserAgentValidator.Object,
+            _mockHeaderValidator.Object,
             new RequestLogScope(new QueryStringMasker(new RequestLoggingConfig()), new HeaderMasker(new RequestLoggingConfig())));
     }
 
@@ -105,6 +108,59 @@ public class FirewallMiddlewareTests
 
         _mockNext.Verify(x => x(context), Times.Never);
         Assert.Equal(403, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_EnforcedHeaderRule_Returns403AndLogsWarningWithRule()
+    {
+        var context = CreateHttpContext("/test");
+        SetupHeaderMatches(context, new HeaderRuleMatch("Header:headless", FirewallMode.Enforce));
+
+        await _middleware.InvokeAsync(context);
+
+        _mockNext.Verify(x => x(context), Times.Never);
+        Assert.Equal(403, context.Response.StatusCode);
+        VerifyLogged(LogLevel.Warning, "Request blocked by Header: 127.0.0.1 GET /test Test-Agent");
+        Assert.Equal("Header:headless", Assert.Single(_scopes)["Rule"]);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ObservedHeaderRule_CallsNextAndLogsWarningWithRule()
+    {
+        var context = CreateHttpContext("/test");
+        SetupHeaderMatches(context, new HeaderRuleMatch("Header:headless", FirewallMode.Observe));
+
+        await _middleware.InvokeAsync(context);
+
+        _mockNext.Verify(x => x(context), Times.Once);
+        Assert.Equal(200, context.Response.StatusCode);
+        VerifyLogged(LogLevel.Warning, "Request would be blocked by Header: 127.0.0.1 GET /test Test-Agent");
+        Assert.Equal("Header:headless", _scopes[0]["Rule"]);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ObservedHeaderRule_DoesNotPreventLaterEnforcedRule()
+    {
+        var context = CreateHttpContext("/test");
+        SetupHeaderMatches(context, new HeaderRuleMatch("Header:trial", FirewallMode.Observe), new HeaderRuleMatch("Header:headless", FirewallMode.Enforce));
+
+        await _middleware.InvokeAsync(context);
+
+        Assert.Equal(403, context.Response.StatusCode);
+        Assert.Equal(["Header:trial", "Header:headless"], _scopes.Select(scope => scope["Rule"]));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_HeaderExemptPath_SkipsHeaderCheck()
+    {
+        var context = CreateHttpContext("/robots.txt");
+        _mockHeaderValidator.Setup(x => x.IsPathExempt("/robots.txt")).Returns(true);
+        SetupHeaderMatches(context, new HeaderRuleMatch("Header:headless", FirewallMode.Enforce));
+
+        await _middleware.InvokeAsync(context);
+
+        _mockNext.Verify(x => x(context), Times.Once);
+        Assert.Equal(200, context.Response.StatusCode);
     }
 
     [Fact]
@@ -206,6 +262,11 @@ public class FirewallMiddlewareTests
         _mockPathValidator.Verify(x => x.FindBlockingRule(longPath), Times.Once);
         VerifyLogged(LogLevel.Information, $"Request allowed: 127.0.0.1 GET {longPath[..1024]} Test-Agent");
         Assert.Equal(1024, ((string)_scopes.Single()["QueryString"]!).Length);
+    }
+
+    private void SetupHeaderMatches(HttpContext context, params HeaderRuleMatch[] matches)
+    {
+        _mockHeaderValidator.Setup(x => x.FindMatches(context.Request.Headers)).Returns(matches);
     }
 
     private void VerifyLogged(LogLevel level, string message, Exception? exception = null, Times? times = null)

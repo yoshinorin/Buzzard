@@ -30,7 +30,7 @@ public class ClientBanTests : IAsyncLifetime
     [Fact]
     public async Task BansForwardedClientIpAfterFirewallRejections()
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce);
+        await using var factory = CreateFactory(FirewallMode.Enforce);
 
         Assert.Equal(StatusCodes.Status403Forbidden, await SendAsync(factory, BannedClientIp, "/denied"));
         Assert.Equal(StatusCodes.Status403Forbidden, await SendAsync(factory, BannedClientIp, "/denied"));
@@ -42,7 +42,7 @@ public class ClientBanTests : IAsyncLifetime
     [Fact]
     public async Task DisabledMode_DoesNotBan()
     {
-        await using var factory = CreateFactory(ClientBanMode.Disabled);
+        await using var factory = CreateFactory(FirewallMode.Disabled);
 
         await SendAsync(factory, BannedClientIp, "/denied");
         await SendAsync(factory, BannedClientIp, "/denied");
@@ -53,7 +53,7 @@ public class ClientBanTests : IAsyncLifetime
     [Fact]
     public async Task BansForwardedClientIpAfterExcessiveExtensionlessRequests()
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
+        await using var factory = CreateFactory(FirewallMode.Enforce, extraSettings: new()
         {
             ["Firewall:ClientBan:Rules:1:Name"] = "requests",
             ["Firewall:ClientBan:Rules:1:Type"] = "Request",
@@ -72,7 +72,7 @@ public class ClientBanTests : IAsyncLifetime
     [Fact]
     public async Task FailsToStartWithoutRules()
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce, withRule: false, extraSettings: new()
+        await using var factory = CreateFactory(FirewallMode.Enforce, withRule: false, extraSettings: new()
         {
             ["Firewall:ClientBan:Threshold"] = "2",
         });
@@ -83,7 +83,7 @@ public class ClientBanTests : IAsyncLifetime
     [Fact]
     public async Task StartsWithoutRulesWhenDisabled()
     {
-        await using var factory = CreateFactory(ClientBanMode.Disabled, withRule: false);
+        await using var factory = CreateFactory(FirewallMode.Disabled, withRule: false);
 
         Assert.Equal(StatusCodes.Status200OK, await SendAsync(factory, BannedClientIp, "/allowed"));
     }
@@ -91,7 +91,7 @@ public class ClientBanTests : IAsyncLifetime
     [Fact]
     public async Task PathRuleWeight_BansOnSinglePathRuleMatch()
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
+        await using var factory = CreateFactory(FirewallMode.Enforce, extraSettings: new()
         {
             ["Firewall:ClientBan:Rules:0:PathRuleWeight"] = "2",
         });
@@ -120,7 +120,7 @@ public class ClientBanTests : IAsyncLifetime
     [InlineData("Rules:1:Name", "ERRORS")]
     public async Task FailsToStartWithInvalidSetting(string key, string value)
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
+        await using var factory = CreateFactory(FirewallMode.Enforce, extraSettings: new()
         {
             [$"Firewall:ClientBan:{key}"] = value,
         });
@@ -133,7 +133,7 @@ public class ClientBanTests : IAsyncLifetime
     [InlineData("PathRuleWeight", "2")]
     public async Task FailsToStartWithErrorSettingsOnRequestRule(string key, string value)
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
+        await using var factory = CreateFactory(FirewallMode.Enforce, extraSettings: new()
         {
             ["Firewall:ClientBan:Rules:0:Type"] = "Request",
             [$"Firewall:ClientBan:Rules:0:{key}"] = value,
@@ -142,7 +142,7 @@ public class ClientBanTests : IAsyncLifetime
         Assert.Throws<OptionsValidationException>(() => factory.Server);
     }
 
-    private WebApplicationFactory<Program> CreateFactory(ClientBanMode mode, bool withRule = true, Dictionary<string, string?>? extraSettings = null)
+    private WebApplicationFactory<Program> CreateFactory(FirewallMode mode, bool withRule = true, Dictionary<string, string?>? extraSettings = null)
     {
         var settings = new Dictionary<string, string?>
         {

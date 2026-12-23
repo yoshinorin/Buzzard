@@ -34,7 +34,7 @@ public class ClientBanMiddleware
         for (var i = 0; i < _config.Rules.Length; i++)
         {
             var rule = _config.Rules[i];
-            if (_config.GetMode(rule) == ClientBanMode.Disabled)
+            if (_config.GetMode(rule) == FirewallMode.Disabled)
             {
                 continue;
             }

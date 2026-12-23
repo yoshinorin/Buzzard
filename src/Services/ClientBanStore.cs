@@ -70,7 +70,7 @@ public class ClientBanStore : IClientBanStore
 
                 // Observe rules count the requests that would have been blocked.
                 state.BlockedCount++;
-                if (_rules[i].Mode == ClientBanMode.Enforce)
+                if (_rules[i].Mode == FirewallMode.Enforce)
                 {
                     blockingRule ??= _rules[i].Config.Name;
                 }
@@ -237,10 +237,10 @@ public class ClientBanStore : IClientBanStore
         return true;
     }
 
-    private sealed class RuleSettings(ClientBanRuleConfig config, ClientBanMode mode)
+    private sealed class RuleSettings(ClientBanRuleConfig config, FirewallMode mode)
     {
         public ClientBanRuleConfig Config { get; } = config;
-        public ClientBanMode Mode { get; } = mode;
+        public FirewallMode Mode { get; } = mode;
         public TimeSpan Window { get; } = TimeSpan.FromSeconds(config.WindowSeconds);
         public TimeSpan BanDuration { get; } = TimeSpan.FromSeconds(config.BanSeconds);
         public string CountType { get; } = config.Type == ClientBanRuleType.Request ? "requests" : "errors";
