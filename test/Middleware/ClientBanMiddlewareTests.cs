@@ -86,7 +86,7 @@ public class ClientBanMiddlewareTests
     [Fact]
     public async Task CountedStatusCodes_CanBeConfigured()
     {
-        var middleware = CreateMiddleware(config => config.CountedStatusCodes = [StatusCodes.Status500InternalServerError]);
+        var middleware = CreateMiddleware(config => ErrorRule(config).CountedStatusCodes = [StatusCodes.Status500InternalServerError]);
         await SendErrorsAsync(middleware, 3);
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
 
@@ -100,7 +100,7 @@ public class ClientBanMiddlewareTests
     [InlineData(false, false)]
     public async Task PathRuleWeight_AppliesOnlyToPathRuleBlocks(bool blockedByPathRule, bool banned)
     {
-        var middleware = CreateMiddleware(config => config.PathRuleWeight = 3);
+        var middleware = CreateMiddleware(config => ErrorRule(config).PathRuleWeight = 3);
         _respond = context =>
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -243,7 +243,7 @@ public class ClientBanMiddlewareTests
     }
 
     [Fact]
-    public async Task RequestCount_IsDisabledByDefault()
+    public async Task RequestsAreNotCounted_WithoutRequestRule()
     {
         var middleware = CreateMiddleware();
         await SendRequestsAsync(middleware, 3, "/articles/a/");
@@ -258,7 +258,7 @@ public class ClientBanMiddlewareTests
     [InlineData("/articles/a.b/")]
     public async Task ExtensionlessRequests_ReachingThreshold_Ban(string path)
     {
-        var middleware = CreateMiddleware(EnableRequestCount);
+        var middleware = CreateMiddleware(AddRequestRule);
         await SendRequestsAsync(middleware, 3, path);
 
         Assert.Equal(StatusCodes.Status403Forbidden, await SendSuccessAsync(middleware));
@@ -270,7 +270,7 @@ public class ClientBanMiddlewareTests
     [InlineData("/feeds/index.xml")]
     public async Task RequestsWithExtension_AreNotCounted(string path)
     {
-        var middleware = CreateMiddleware(EnableRequestCount);
+        var middleware = CreateMiddleware(AddRequestRule);
         await SendRequestsAsync(middleware, 3, path);
 
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
@@ -281,12 +281,12 @@ public class ClientBanMiddlewareTests
     [InlineData("/INDEX.HTML", true)]
     [InlineData("/articles/a/", true)]
     [InlineData("/thumb.png", false)]
-    public async Task RequestCount_ExtensionsCanBeConfigured(string path, bool banned)
+    public async Task RequestRule_ExtensionsCanBeConfigured(string path, bool banned)
     {
         var middleware = CreateMiddleware(config =>
         {
-            EnableRequestCount(config);
-            config.RequestCount.Extensions = ["", "html"];
+            AddRequestRule(config);
+            RequestRule(config).Extensions = ["", "html"];
         });
         await SendRequestsAsync(middleware, 3, path);
 
@@ -294,12 +294,12 @@ public class ClientBanMiddlewareTests
     }
 
     [Fact]
-    public async Task RequestCount_EmptyExtensions_CountsAllPaths()
+    public async Task RequestRule_EmptyExtensions_CountsAllPaths()
     {
         var middleware = CreateMiddleware(config =>
         {
-            EnableRequestCount(config);
-            config.RequestCount.Extensions = [];
+            AddRequestRule(config);
+            RequestRule(config).Extensions = [];
         });
         await SendRequestsAsync(middleware, 3, "/thumb.png");
 
@@ -310,21 +310,21 @@ public class ClientBanMiddlewareTests
     [InlineData("GET", true)]
     [InlineData("HEAD", true)]
     [InlineData("POST", false)]
-    public async Task RequestCount_CountsDefaultMethods(string method, bool banned)
+    public async Task RequestRule_CountsDefaultMethods(string method, bool banned)
     {
-        var middleware = CreateMiddleware(EnableRequestCount);
+        var middleware = CreateMiddleware(AddRequestRule);
         await SendRequestsAsync(middleware, 3, "/articles/a/", method);
 
         Assert.Equal(banned ? StatusCodes.Status403Forbidden : StatusCodes.Status200OK, await SendSuccessAsync(middleware));
     }
 
     [Fact]
-    public async Task RequestCount_MethodsCanBeConfigured()
+    public async Task RequestRule_MethodsCanBeConfigured()
     {
         var middleware = CreateMiddleware(config =>
         {
-            EnableRequestCount(config);
-            config.RequestCount.Methods = ["post"];
+            AddRequestRule(config);
+            RequestRule(config).Methods = ["post"];
         });
         await SendRequestsAsync(middleware, 3, "/articles/a/");
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
@@ -334,21 +334,21 @@ public class ClientBanMiddlewareTests
     }
 
     [Fact]
-    public async Task RequestCount_CountsRequestsWithQueryByDefault()
+    public async Task RequestRule_CountsRequestsWithQueryByDefault()
     {
-        var middleware = CreateMiddleware(EnableRequestCount);
+        var middleware = CreateMiddleware(AddRequestRule);
         await SendRequestsAsync(middleware, 3, "/articles/a/", query: "?_rsc=abc");
 
         Assert.Equal(StatusCodes.Status403Forbidden, await SendSuccessAsync(middleware));
     }
 
     [Fact]
-    public async Task RequestCount_ExcludedQueryKeysCanBeConfigured()
+    public async Task RequestRule_ExcludedQueryKeysCanBeConfigured()
     {
         var middleware = CreateMiddleware(config =>
         {
-            EnableRequestCount(config);
-            config.RequestCount.ExcludedQueryKeys = ["preview"];
+            AddRequestRule(config);
+            RequestRule(config).ExcludedQueryKeys = ["preview"];
         });
         await SendRequestsAsync(middleware, 3, "/articles/a/", query: "?preview=1");
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
@@ -381,14 +381,14 @@ public class ClientBanMiddlewareTests
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once());
         var scope = Assert.Single(scopes);
-        Assert.Equal("ClientBan", scope["Rule"]);
+        Assert.Equal("ClientBan:errors", scope["Rule"]);
         Assert.Equal("?token=***", scope["QueryString"]);
     }
 
     [Fact]
     public async Task ErrorsAndRequests_AreCountedSeparately()
     {
-        var middleware = CreateMiddleware(EnableRequestCount);
+        var middleware = CreateMiddleware(AddRequestRule);
         _respond = context => context.Response.StatusCode = StatusCodes.Status404NotFound;
         await SendErrorsAsync(middleware, 2, path: "/missing.png");
         await SendRequestsAsync(middleware, 2, "/articles/a/");
@@ -396,21 +396,93 @@ public class ClientBanMiddlewareTests
         Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware, path: "/thumb.png"));
     }
 
-    private static void EnableRequestCount(ClientBanConfig config)
+    [Fact]
+    public async Task ObserveRule_DoesNotBlockAndEnforceRuleKeepsCounting()
     {
-        config.RequestCount.Enabled = true;
+        var middleware = CreateMiddleware(config =>
+        {
+            ErrorRule(config).Mode = ClientBanMode.Observe;
+            AddRequestRule(config);
+        });
+        await SendErrorsAsync(middleware, 3, path: "/missing.png");
+        Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware, path: "/thumb.png"));
+
+        await SendRequestsAsync(middleware, 3, "/articles/a/");
+        Assert.Equal(StatusCodes.Status403Forbidden, await SendSuccessAsync(middleware, path: "/thumb.png"));
     }
+
+    [Fact]
+    public async Task RuleMode_OverridesGlobalMode()
+    {
+        var middleware = CreateMiddleware(config =>
+        {
+            config.Mode = ClientBanMode.Observe;
+            ErrorRule(config).Mode = ClientBanMode.Enforce;
+        });
+        await SendErrorsAsync(middleware, 3);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, await SendSuccessAsync(middleware));
+    }
+
+    [Fact]
+    public async Task DisabledRule_IsNotCounted()
+    {
+        var middleware = CreateMiddleware(config => ErrorRule(config).Mode = ClientBanMode.Disabled);
+        await SendErrorsAsync(middleware, 3);
+
+        Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
+    }
+
+    [Fact]
+    public async Task Rules_HaveIndependentWindowsAndBanDurations()
+    {
+        var middleware = CreateMiddleware(config => config.Rules =
+        [
+            .. config.Rules,
+            new ClientBanRuleConfig { Name = "slow", Type = ClientBanRuleType.Error, Threshold = 5, WindowSeconds = 100, BanSeconds = 3600 },
+        ]);
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
+            _respond = context => context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await SendErrorsAsync(middleware, 1);
+            _timeProvider.Advance(TimeSpan.FromSeconds(20));
+        }
+        Assert.Equal(StatusCodes.Status403Forbidden, await SendSuccessAsync(middleware));
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(3600 - 20 - 1));
+        Assert.Equal(StatusCodes.Status403Forbidden, await SendSuccessAsync(middleware));
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(StatusCodes.Status200OK, await SendSuccessAsync(middleware));
+    }
+
+    private static ClientBanRuleConfig ErrorRule(ClientBanConfig config) => config.Rules[0];
+
+    private static ClientBanRuleConfig RequestRule(ClientBanConfig config) => config.Rules[1];
+
+    private static void AddRequestRule(ClientBanConfig config)
+    {
+        config.Rules = [.. config.Rules, CreateRule("requests", ClientBanRuleType.Request)];
+    }
+
+    private static ClientBanRuleConfig CreateRule(string name, ClientBanRuleType type) => new()
+    {
+        Name = name,
+        Type = type,
+        Threshold = 3,
+        WindowSeconds = 10,
+        BanSeconds = 600,
+    };
 
     private ClientBanMiddleware CreateMiddleware(Action<ClientBanConfig>? configure = null, ILogger<ClientBanMiddleware>? logger = null)
     {
         var config = new ClientBanConfig
         {
             Mode = ClientBanMode.Enforce,
-            Threshold = 3,
-            WindowSeconds = 10,
-            BanSeconds = 600,
             GlobalSafetyThreshold = 2,
             GlobalSafetyWindowSeconds = 60,
+            Rules = [CreateRule("errors", ClientBanRuleType.Error)],
         };
         configure?.Invoke(config);
         var options = Options.Create(config);

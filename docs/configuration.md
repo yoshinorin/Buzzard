@@ -139,74 +139,141 @@ Configure firewall rules to allow/deny requests:
 
 ### Client Ban
 
-Temporarily blocks clients that receive many error responses (e.g. scanners probing for files). Only error responses are counted, so pages with many assets do not affect legitimate users.
-
-Optionally, it also blocks clients that send many page requests (e.g. crawlers fetching every article). See `RequestCount` below.
+Temporarily blocks clients that exceed the conditions of any rule, for example clients that receive many error responses (scanners probing for files) or send many page requests (crawlers fetching every article).
 
 ```json
 "Firewall": {
   "ClientBan": {
     "Mode": "Observe",
-    "CountedStatusCodes": [403, 404],
-    "Threshold": 20,
-    "WindowSeconds": 10,
-    "BanSeconds": 600,
     "MaxTrackedClients": 10000,
     "GlobalSafetyThreshold": 10,
     "GlobalSafetyWindowSeconds": 60,
     "ExemptNetworks": ["192.0.2.0/24", "198.51.100.1"],
     "IPv4Prefix": 32,
     "IPv6Prefix": 64,
-    "PathRuleWeight": 1,
-    "RequestCount": {
-      "Enabled": false,
-      "Methods": ["GET", "HEAD"],
-      "Extensions": [""],
-      "ExcludedQueryKeys": ["_rsc"]
-    }
+    "Rules": [
+      {
+        "Name": "errors",
+        "Type": "Error",
+        "CountedStatusCodes": [403, 404],
+        "PathRuleWeight": 10,
+        "Threshold": 10,
+        "WindowSeconds": 10,
+        "BanSeconds": 1800
+      },
+      {
+        "Name": "slow-errors",
+        "Type": "Error",
+        "Threshold": 100,
+        "WindowSeconds": 600,
+        "BanSeconds": 86400
+      },
+      {
+        "Name": "pages",
+        "Type": "Request",
+        "Mode": "Observe",
+        "Methods": ["GET", "HEAD"],
+        "Extensions": [""],
+        "ExcludedQueryKeys": ["_rsc"],
+        "Threshold": 30,
+        "WindowSeconds": 60,
+        "BanSeconds": 1800
+      }
+    ]
   }
 }
 ```
 
 Configuration options:
 
-- `Mode`: `Disabled` (default), `Observe` (logs clients that would be banned without blocking them) or `Enforce` (blocks them).
-- `CountedStatusCodes`: Response status codes counted as errors (default: `[403, 404]`). `403` responses returned by the firewall itself are also counted.
-- `Threshold`: Number of errors within `WindowSeconds` that bans a client (default: `20`).
-- `WindowSeconds`: Sliding window for counting errors (default: `10`).
-- `BanSeconds`: Ban duration in seconds (default: `600`). The ban ends at a fixed time and is not extended by requests during the ban.
-- `MaxTrackedClients`: Maximum number of tracked clients (default: `10000`). When exceeded, the least recently seen client that is not banned is discarded.
-- `GlobalSafetyThreshold` / `GlobalSafetyWindowSeconds`: When more than `GlobalSafetyThreshold` clients exceed `Threshold` within `GlobalSafetyWindowSeconds` (defaults: `10` / `60`), Buzzard assumes an outage (e.g. the destination returning 404 for every page) rather than an attack and stops new bans until the count falls back. Existing bans are kept.
+- `Mode`: `Disabled` (default), `Observe` (logs clients that would be banned without blocking them) or `Enforce` (blocks them). It is the default for every rule. When `Disabled`, the whole feature is disabled regardless of the rules.
+- `MaxTrackedClients`: Maximum number of tracked clients (default: `10000`). When exceeded, the least recently seen client that is not banned by any rule is discarded.
+- `GlobalSafetyThreshold` / `GlobalSafetyWindowSeconds`: When more than `GlobalSafetyThreshold` clients exceed the `Threshold` of any rule within `GlobalSafetyWindowSeconds` (defaults: `10` / `60`), Buzzard assumes an outage (e.g. the destination returning 404 for every page) rather than an attack and stops new bans of all rules until the count falls back. Existing bans are kept.
 - `ExemptNetworks`: IP addresses or networks in CIDR notation that are never banned (e.g. monitoring services).
 - `IPv4Prefix` / `IPv6Prefix`: Prefix length used to group clients (defaults: `32` / `64`). Errors and requests are counted, and bans are applied, per network of this size. An IPv6 `/64` is usually assigned to a single subscriber or device, so the default prevents evading bans by rotating addresses within it. Grouping IPv4 (e.g. `24`) is not recommended because it often includes unrelated users behind ISPs or carrier-grade NAT. Set `32` / `128` to track individual addresses. IPv4-mapped IPv6 addresses use `IPv4Prefix`. Must be `1`-`32` / `1`-`128`.
-- `PathRuleWeight`: Number of errors counted for a request blocked by a `Firewall:Path` rule (default: `1`). Set it to `Threshold` or more to ban a client on the first match (e.g. `/.env`, `/wp-login.php`). Requests blocked by `Firewall:UserAgent` rules are counted as `1`. It applies only when `403` is included in `CountedStatusCodes`.
-- `RequestCount`: Counts requests matching the conditions below, separately from errors. A client is banned when either count reaches `Threshold` within `WindowSeconds`. `BanSeconds`, `ExemptNetworks`, `Mode` and the safety mechanism are shared with error counting.
-  - `Enabled`: Enables request counting (default: `false`).
-  - `Methods`: HTTP methods to count, case-insensitive (default: `["GET", "HEAD"]`).
-  - `Extensions`: File extensions of the last path segment to count, case-insensitive (default: `[""]`). `""` means no extension, so by default `/articles/a/`, `/articles/a` and `/` are counted while `/thumb.png` and `/feeds/index.xml` are not, and pages with many images do not affect legitimate users. A path ending with `/` is treated as having no extension. The leading `.` is optional (`"html"` and `".html"` are the same). Set `[]` to count requests regardless of extension.
-  - `ExcludedQueryKeys`: Requests that have any of these query keys are not counted, case-insensitive (default: `[]`). For example, `["_rsc"]` excludes Next.js prefetch and client-side navigation requests.
+- `Rules`: Conditions that ban a client. Required unless `Mode` is `Disabled`. A client is banned when it reaches the `Threshold` of any rule, and each rule is counted and banned independently.
 
-Numeric options must be greater than `0`, otherwise Buzzard fails to start.
+Rule options:
+
+- `Name`: Name of the rule, shown in logs. Required and must be unique (case-insensitive).
+- `Type`: Required. `Error` counts responses with `CountedStatusCodes`. `Request` counts requests matching `Methods`, `Extensions` and `ExcludedQueryKeys`.
+- `Mode`: Overrides `Mode` for this rule (e.g. `Observe` to try a new rule while others are enforced, or `Disabled` to turn it off).
+- `Threshold`: Number of errors or requests within `WindowSeconds` that bans a client (default: `20`).
+- `WindowSeconds`: Sliding window for counting (default: `10`).
+- `BanSeconds`: Ban duration in seconds (default: `600`). The ban ends at a fixed time and is not extended by requests during the ban.
+
+`Error` rule options:
+
+- `CountedStatusCodes`: Response status codes counted as errors (default: `[403, 404]`). `403` responses returned by the firewall itself are also counted.
+- `PathRuleWeight`: Number of errors counted for a request blocked by a `Firewall:Path` rule (default: `1`). Set it to `Threshold` or more to ban a client on the first match (e.g. `/.env`, `/wp-login.php`). Requests blocked by `Firewall:UserAgent` rules are counted as `1`. It applies only when `403` is included in `CountedStatusCodes`.
+
+`Request` rule options:
+
+- `Methods`: HTTP methods to count, case-insensitive (default: `["GET", "HEAD"]`).
+- `Extensions`: File extensions of the last path segment to count, case-insensitive (default: `[""]`). `""` means no extension, so by default `/articles/a/`, `/articles/a` and `/` are counted while `/thumb.png` and `/feeds/index.xml` are not, and pages with many images do not affect legitimate users. A path ending with `/` is treated as having no extension. The leading `.` is optional (`"html"` and `".html"` are the same). Set `[]` to count requests regardless of extension.
+- `ExcludedQueryKeys`: Requests that have any of these query keys are not counted, case-insensitive (default: `[]`). For example, `["_rsc"]` excludes Next.js prefetch and client-side navigation requests.
+
+Numeric options must be greater than `0`, and options of the other `Type` must not be set, otherwise Buzzard fails to start.
+
+**Note**: Arrays in configuration are merged by index across configuration sources (e.g. `appsettings.json` and `appsettings.Production.json`). Define `Rules` in a single source to avoid unintended merges.
 
 Behavior:
 
-- Banned clients receive `403 Forbidden`.
+- Banned clients receive `403 Forbidden` while banned by an `Enforce` rule. Bans by `Observe` rules are only logged, and other rules keep counting.
 - Responses are not counted when forwarding to the destination fails (e.g. `502` while the destination is down).
 - The client IP is resolved as described in [Client IP Settings](#client-ip-settings). Configure it before enabling this feature behind a proxy, otherwise the proxy itself will be banned.
 - State is kept in memory. It is lost on restart and is not shared between instances.
+- Each rule keeps up to `Threshold` timestamps per client, so large thresholds increase memory usage up to `MaxTrackedClients`.
 
 Logs:
 
 | Level | Event |
 |-------|-------|
-| `Warning` | A client is banned (or would be banned in `Observe` mode), with the error or request count and recent paths. The client is shown as a network (e.g. `2001:db8::/64`) when grouped by `IPv4Prefix` / `IPv6Prefix` |
-| `Information` | A ban expires, with the number of requests received during the ban |
-| `Warning` | A request is blocked by a ban, with the same fields as request logs and `Rule` set to `ClientBan` |
+| `Warning` | A client is banned (or would be banned by an `Observe` rule), with the rule name, the error or request count and recent paths counted by the rule. The client is shown as a network (e.g. `2001:db8::/64`) when grouped by `IPv4Prefix` / `IPv6Prefix` |
+| `Information` | A ban expires, with the rule name and the number of requests received during the ban |
+| `Warning` | A request is blocked by a ban, with the same fields as request logs and `Rule` set to `ClientBan:<rule name>` |
 | `Warning` | The safety mechanism is activated or deactivated |
 
 Expired bans are processed while handling requests, so the expiry log may be delayed until the next request.
 
-Recommended rollout: run in `Observe` mode for a few days, confirm that legitimate users are not detected, adjust `Threshold` if needed, then switch to `Enforce`.
+Recommended rollout: run new rules in `Observe` mode for a few days, confirm that legitimate users are not detected, adjust `Threshold` if needed, then switch to `Enforce`.
+
+#### Migrating from v1
+
+v2 moves the counting settings into `Rules`. Settings in the v1 format are not read, and Buzzard fails to start when `Mode` is not `Disabled` and `Rules` is empty.
+
+| v1 | v2 |
+|----|----|
+| `CountedStatusCodes`, `Threshold`, `WindowSeconds`, `BanSeconds`, `PathRuleWeight` | A rule with `"Type": "Error"` |
+| `RequestCount` with `"Enabled": true` (`Methods`, `Extensions`, `ExcludedQueryKeys`) | A rule with `"Type": "Request"`, with the same `Threshold`, `WindowSeconds` and `BanSeconds` as the error rule to keep the v1 behavior |
+| `RequestCount` with `"Enabled": false` | Remove it |
+| `Rule` of blocked request logs: `ClientBan` | `ClientBan:<rule name>` |
+| Ban logs: `Client ban started (Enforce): ...` | `Client ban started (Enforce) by <rule name>: ...` (also for `Client ban expired`) |
+
+For example, this v1 configuration:
+
+```json
+"ClientBan": {
+  "Mode": "Enforce",
+  "CountedStatusCodes": [403, 404],
+  "Threshold": 10,
+  "WindowSeconds": 10,
+  "BanSeconds": 1800,
+  "RequestCount": { "Enabled": true, "ExcludedQueryKeys": ["_rsc"] }
+}
+```
+
+becomes:
+
+```json
+"ClientBan": {
+  "Mode": "Enforce",
+  "Rules": [
+    { "Name": "errors", "Type": "Error", "CountedStatusCodes": [403, 404], "Threshold": 10, "WindowSeconds": 10, "BanSeconds": 1800 },
+    { "Name": "requests", "Type": "Request", "ExcludedQueryKeys": ["_rsc"], "Threshold": 10, "WindowSeconds": 10, "BanSeconds": 1800 }
+  ]
+}
+```
 
 ## Request Logging Settings
 

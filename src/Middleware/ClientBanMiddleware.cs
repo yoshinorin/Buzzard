@@ -14,11 +14,9 @@ public class ClientBanMiddleware
     private readonly IClientBanStore _store;
     private readonly ClientBanConfig _config;
     private readonly RequestLogScope _requestLogScope;
-    private readonly HashSet<int> _countedStatusCodes;
     private readonly List<IPNetwork> _exemptNetworks;
-    private readonly HashSet<string> _countedMethods;
-    private readonly HashSet<string> _countedExtensions;
-    private readonly string[] _excludedQueryKeys;
+    private readonly List<ErrorRule> _errorRules = [];
+    private readonly List<RequestRule> _requestRules = [];
 
     public ClientBanMiddleware(
         RequestDelegate next,
@@ -32,15 +30,24 @@ public class ClientBanMiddleware
         _store = store;
         _config = config.Value;
         _requestLogScope = requestLogScope;
-        _countedStatusCodes = [.. _config.CountedStatusCodes ?? ClientBanConfig.DefaultCountedStatusCodes];
         _exemptNetworks = _config.ExemptNetworks.Select(ParseNetwork).ToList();
-        _countedMethods = new HashSet<string>(
-            _config.RequestCount.Methods ?? ClientBanRequestCountConfig.DefaultMethods,
-            StringComparer.OrdinalIgnoreCase);
-        _countedExtensions = new HashSet<string>(
-            (_config.RequestCount.Extensions ?? ClientBanRequestCountConfig.DefaultExtensions).Select(NormalizeExtension),
-            StringComparer.OrdinalIgnoreCase);
-        _excludedQueryKeys = _config.RequestCount.ExcludedQueryKeys;
+        for (var i = 0; i < _config.Rules.Length; i++)
+        {
+            var rule = _config.Rules[i];
+            if (_config.GetMode(rule) == ClientBanMode.Disabled)
+            {
+                continue;
+            }
+
+            if (rule.Type == ClientBanRuleType.Request)
+            {
+                _requestRules.Add(new RequestRule(i, rule));
+            }
+            else
+            {
+                _errorRules.Add(new ErrorRule(i, rule));
+            }
+        }
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -59,10 +66,10 @@ public class ClientBanMiddleware
 
         var clientIp = ip.ToString();
         var clientKey = ToClientKey(ip);
-        if (_store.IsBanned(clientKey) && _config.Mode == ClientBanMode.Enforce)
+        if (_store.FindBlockingRule(clientKey) is { } blockingRule)
         {
             var request = context.Extract();
-            using (_requestLogScope.Begin(_logger, context, request, ("Rule", "ClientBan")))
+            using (_requestLogScope.Begin(_logger, context, request, ("Rule", $"ClientBan:{blockingRule}")))
             {
                 _logger.LogWarning(
                     "Request blocked by ClientBan: {Ip} {Method} {Path} {UserAgent}",
@@ -72,21 +79,31 @@ public class ClientBanMiddleware
             return;
         }
 
-        if (IsCountedRequest(context.Request))
+        var path = context.Request.Path.Value ?? "";
+        foreach (var rule in _requestRules)
         {
-            _store.RecordRequest(clientKey, context.Request.Path.Value ?? "");
+            if (rule.Matches(context.Request))
+            {
+                _store.Record(clientKey, rule.Index, path);
+            }
         }
 
         await _next(context);
 
         // Forwarding failures are caused by the destination, not the client.
-        if (context.GetForwarderErrorFeature() is not null || !_countedStatusCodes.Contains(context.Response.StatusCode))
+        if (context.GetForwarderErrorFeature() is not null)
         {
             return;
         }
 
-        var weight = context.IsBlockedByPathRule() ? _config.PathRuleWeight : 1;
-        _store.RecordError(clientKey, context.Request.Path.Value ?? "", weight);
+        foreach (var rule in _errorRules)
+        {
+            if (rule.CountedStatusCodes.Contains(context.Response.StatusCode))
+            {
+                var weight = context.IsBlockedByPathRule() ? rule.Config.PathRuleWeight : 1;
+                _store.Record(clientKey, rule.Index, path, weight);
+            }
+        }
     }
 
     private string ToClientKey(IPAddress ip)
@@ -106,27 +123,6 @@ public class ClientBanMiddleware
         return new IPNetwork(new IPAddress(bytes), prefix).ToString();
     }
 
-    private bool IsCountedRequest(HttpRequest request)
-    {
-        if (!_config.RequestCount.Enabled
-            || !_countedMethods.Contains(request.Method)
-            || _excludedQueryKeys.Any(request.Query.ContainsKey))
-        {
-            return false;
-        }
-
-        if (_countedExtensions.Count == 0)
-        {
-            return true;
-        }
-
-        var path = request.Path.Value ?? "";
-        return _countedExtensions.Contains(Path.GetExtension(path[(path.LastIndexOf('/') + 1)..]));
-    }
-
-    private static string NormalizeExtension(string extension) =>
-        extension.Length == 0 || extension.StartsWith('.') ? extension : $".{extension}";
-
     private static IPNetwork ParseNetwork(string value)
     {
         if (value.Contains('/'))
@@ -136,5 +132,42 @@ public class ClientBanMiddleware
 
         var address = IPAddress.Parse(value);
         return new IPNetwork(address, address.GetAddressBytes().Length * 8);
+    }
+
+    private sealed class ErrorRule(int index, ClientBanRuleConfig config)
+    {
+        public int Index { get; } = index;
+        public ClientBanRuleConfig Config { get; } = config;
+        public HashSet<int> CountedStatusCodes { get; } = [.. config.CountedStatusCodes ?? ClientBanRuleConfig.DefaultCountedStatusCodes];
+    }
+
+    private sealed class RequestRule(int index, ClientBanRuleConfig config)
+    {
+        private readonly HashSet<string> _methods = new(config.Methods ?? ClientBanRuleConfig.DefaultMethods, StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _extensions = new(
+            (config.Extensions ?? ClientBanRuleConfig.DefaultExtensions).Select(NormalizeExtension),
+            StringComparer.OrdinalIgnoreCase);
+        private readonly string[] _excludedQueryKeys = config.ExcludedQueryKeys;
+
+        public int Index { get; } = index;
+
+        public bool Matches(HttpRequest request)
+        {
+            if (!_methods.Contains(request.Method) || _excludedQueryKeys.Any(request.Query.ContainsKey))
+            {
+                return false;
+            }
+
+            if (_extensions.Count == 0)
+            {
+                return true;
+            }
+
+            var path = request.Path.Value ?? "";
+            return _extensions.Contains(Path.GetExtension(path[(path.LastIndexOf('/') + 1)..]));
+        }
+
+        private static string NormalizeExtension(string extension) =>
+            extension.Length == 0 || extension.StartsWith('.') ? extension : $".{extension}";
     }
 }

@@ -2,7 +2,7 @@ namespace Buzzard.Services;
 
 public interface IClientBanStore
 {
-    bool IsBanned(string clientIp);
-    void RecordError(string clientIp, string path, int weight = 1);
-    void RecordRequest(string clientIp, string path);
+    // Returns the name of the Enforce rule that bans the client, or null when the client is not blocked.
+    string? FindBlockingRule(string clientKey);
+    void Record(string clientKey, int ruleIndex, string path, int weight = 1);
 }

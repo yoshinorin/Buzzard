@@ -11,8 +11,8 @@ public class ClientBanStore : IClientBanStore
     private readonly ClientBanConfig _config;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ClientBanStore> _logger;
-    private readonly TimeSpan _window;
-    private readonly TimeSpan _banDuration;
+    private readonly RuleSettings[] _rules;
+    private readonly TimeSpan _cleanupInterval;
     private readonly TimeSpan _globalSafetyWindow;
     private readonly object _lock = new();
     private readonly Dictionary<string, ClientEntry> _clients = [];
@@ -25,8 +25,8 @@ public class ClientBanStore : IClientBanStore
         _config = config.Value;
         _timeProvider = timeProvider;
         _logger = logger;
-        _window = TimeSpan.FromSeconds(_config.WindowSeconds);
-        _banDuration = TimeSpan.FromSeconds(_config.BanSeconds);
+        _rules = _config.Rules.Select(rule => new RuleSettings(rule, _config.GetMode(rule))).ToArray();
+        _cleanupInterval = _rules.Select(rule => rule.Window).DefaultIfEmpty(TimeSpan.FromSeconds(1)).Min();
         _globalSafetyWindow = TimeSpan.FromSeconds(_config.GlobalSafetyWindowSeconds);
         _lastCleanup = timeProvider.GetUtcNow();
     }
@@ -42,137 +42,157 @@ public class ClientBanStore : IClientBanStore
         }
     }
 
-    public bool IsBanned(string clientIp)
+    public string? FindBlockingRule(string clientKey)
     {
         lock (_lock)
         {
             var now = _timeProvider.GetUtcNow();
             CleanupIfDue(now);
 
-            if (!_clients.TryGetValue(clientIp, out var entry))
+            if (!_clients.TryGetValue(clientKey, out var entry))
             {
-                return false;
+                return null;
             }
 
-            ExpireBanIfDue(clientIp, entry, now);
-            if (!entry.IsBanned(now))
+            string? blockingRule = null;
+            for (var i = 0; i < _rules.Length; i++)
             {
-                return false;
-            }
+                if (entry.States[i] is not { } state)
+                {
+                    continue;
+                }
 
-            entry.BlockedCount++;
-            return true;
+                ExpireBanIfDue(clientKey, _rules[i], state, now);
+                if (!state.IsBanned(now))
+                {
+                    continue;
+                }
+
+                // Observe rules count the requests that would have been blocked.
+                state.BlockedCount++;
+                if (_rules[i].Mode == ClientBanMode.Enforce)
+                {
+                    blockingRule ??= _rules[i].Config.Name;
+                }
+            }
+            return blockingRule;
         }
     }
 
-    public void RecordError(string clientIp, string path, int weight = 1)
-    {
-        Record(clientIp, path, weight, entry => entry.Errors, "errors");
-    }
-
-    public void RecordRequest(string clientIp, string path)
-    {
-        Record(clientIp, path, 1, entry => entry.Requests, "requests");
-    }
-
-    private void Record(string clientIp, string path, int weight, Func<ClientEntry, Queue<DateTimeOffset>> selectCounter, string countType)
+    public void Record(string clientKey, int ruleIndex, string path, int weight = 1)
     {
         lock (_lock)
         {
             var now = _timeProvider.GetUtcNow();
             CleanupIfDue(now);
 
-            if (!_clients.TryGetValue(clientIp, out var entry))
+            if (!_clients.TryGetValue(clientKey, out var entry))
             {
                 if (!MakeRoomForNewClient())
                 {
                     return;
                 }
-                entry = new ClientEntry();
-                _clients[clientIp] = entry;
+                entry = new ClientEntry(_rules.Length);
+                _clients[clientKey] = entry;
             }
 
-            ExpireBanIfDue(clientIp, entry, now);
-            if (entry.IsBanned(now))
+            var rule = _rules[ruleIndex];
+            var state = entry.States[ruleIndex] ??= new RuleState();
+            ExpireBanIfDue(clientKey, rule, state, now);
+            if (state.IsBanned(now))
             {
                 return;
             }
 
-            var counter = selectCounter(entry);
             entry.LastSeen = now;
-            // Weights beyond the threshold have no further effect, so cap them to bound memory usage.
-            for (var i = 0; i < Math.Min(weight, _config.Threshold); i++)
+            for (var i = 0; i < Math.Min(weight, rule.Config.Threshold); i++)
             {
-                counter.Enqueue(now);
+                state.Counts.Enqueue(now);
             }
-            entry.RecentPaths.Enqueue(path.Length <= MaxPathLength ? path : path[..MaxPathLength]);
-            if (entry.RecentPaths.Count > MaxRecentPaths)
+            // Counts beyond the threshold have no further effect, so cap them to bound memory usage while bans are suspended.
+            while (state.Counts.Count > rule.Config.Threshold)
             {
-                entry.RecentPaths.Dequeue();
+                state.Counts.Dequeue();
             }
-            entry.RemoveCountsBefore(now - _window);
+            state.RecentPaths.Enqueue(path.Length <= MaxPathLength ? path : path[..MaxPathLength]);
+            if (state.RecentPaths.Count > MaxRecentPaths)
+            {
+                state.RecentPaths.Dequeue();
+            }
+            state.RemoveCountsBefore(now - rule.Window);
 
-            if (counter.Count < _config.Threshold)
+            if (state.Counts.Count < rule.Config.Threshold)
             {
                 return;
             }
 
-            _thresholdExceeded[clientIp] = now;
+            _thresholdExceeded[clientKey] = now;
             UpdateSafety(now);
             if (_safetyActive)
             {
                 return;
             }
 
-            entry.BannedUntil = now + _banDuration;
+            state.BannedUntil = now + rule.BanDuration;
             _logger.LogWarning(
-                "Client ban started ({Mode}): {Ip} {Count} {CountType} in {WindowSeconds}s, banned until {BannedUntil}, recent paths: {RecentPaths}",
-                _config.Mode, clientIp, counter.Count, countType, _config.WindowSeconds, entry.BannedUntil, string.Join(", ", entry.RecentPaths));
-            entry.Errors.Clear();
-            entry.Requests.Clear();
+                "Client ban started ({Mode}) by {Rule}: {Ip} {Count} {CountType} in {WindowSeconds}s, banned until {BannedUntil}, recent paths: {RecentPaths}",
+                rule.Mode, rule.Config.Name, clientKey, state.Counts.Count, rule.CountType, rule.Config.WindowSeconds, state.BannedUntil, string.Join(", ", state.RecentPaths));
+            state.Counts.Clear();
         }
     }
 
     private void CleanupIfDue(DateTimeOffset now)
     {
-        if (now - _lastCleanup < _window)
+        if (now - _lastCleanup < _cleanupInterval)
         {
             return;
         }
         _lastCleanup = now;
 
-        foreach (var (clientIp, entry) in _clients.ToList())
+        foreach (var (clientKey, entry) in _clients.ToList())
         {
-            ExpireBanIfDue(clientIp, entry, now);
-            entry.RemoveCountsBefore(now - _window);
-            if (entry.BannedUntil is null && entry.Errors.Count == 0 && entry.Requests.Count == 0)
+            var active = false;
+            for (var i = 0; i < _rules.Length; i++)
             {
-                _clients.Remove(clientIp);
+                if (entry.States[i] is not { } state)
+                {
+                    continue;
+                }
+
+                ExpireBanIfDue(clientKey, _rules[i], state, now);
+                state.RemoveCountsBefore(now - _rules[i].Window);
+                active |= state.BannedUntil is not null || state.Counts.Count > 0;
+            }
+            if (!active)
+            {
+                _clients.Remove(clientKey);
             }
         }
 
         UpdateSafety(now);
     }
 
-    private void ExpireBanIfDue(string clientIp, ClientEntry entry, DateTimeOffset now)
+    private void ExpireBanIfDue(string clientKey, RuleSettings rule, RuleState state, DateTimeOffset now)
     {
-        if (entry.BannedUntil is not { } bannedUntil || bannedUntil > now)
+        if (state.BannedUntil is not { } bannedUntil || bannedUntil > now)
         {
             return;
         }
 
-        _logger.LogInformation("Client ban expired ({Mode}): {Ip} {BlockedCount} requests during the ban", _config.Mode, clientIp, entry.BlockedCount);
-        entry.BannedUntil = null;
-        entry.BlockedCount = 0;
+        _logger.LogInformation(
+            "Client ban expired ({Mode}) by {Rule}: {Ip} {BlockedCount} requests during the ban",
+            rule.Mode, rule.Config.Name, clientKey, state.BlockedCount);
+        state.BannedUntil = null;
+        state.BlockedCount = 0;
     }
 
     private void UpdateSafety(DateTimeOffset now)
     {
-        foreach (var (clientIp, exceededAt) in _thresholdExceeded.ToList())
+        foreach (var (clientKey, exceededAt) in _thresholdExceeded.ToList())
         {
             if (exceededAt <= now - _globalSafetyWindow)
             {
-                _thresholdExceeded.Remove(clientIp);
+                _thresholdExceeded.Remove(clientKey);
             }
         }
 
@@ -204,7 +224,7 @@ public class ClientBanStore : IClientBanStore
 
         // Banned clients are never evicted so that a flood of new clients cannot lift bans.
         var oldest = _clients
-            .Where(c => c.Value.BannedUntil is null)
+            .Where(c => c.Value.States.All(state => state?.BannedUntil is null))
             .OrderBy(c => c.Value.LastSeen)
             .Select(c => c.Key)
             .FirstOrDefault();
@@ -217,12 +237,26 @@ public class ClientBanStore : IClientBanStore
         return true;
     }
 
-    private sealed class ClientEntry
+    private sealed class RuleSettings(ClientBanRuleConfig config, ClientBanMode mode)
     {
-        public Queue<DateTimeOffset> Errors { get; } = new();
-        public Queue<DateTimeOffset> Requests { get; } = new();
-        public Queue<string> RecentPaths { get; } = new();
+        public ClientBanRuleConfig Config { get; } = config;
+        public ClientBanMode Mode { get; } = mode;
+        public TimeSpan Window { get; } = TimeSpan.FromSeconds(config.WindowSeconds);
+        public TimeSpan BanDuration { get; } = TimeSpan.FromSeconds(config.BanSeconds);
+        public string CountType { get; } = config.Type == ClientBanRuleType.Request ? "requests" : "errors";
+    }
+
+    private sealed class ClientEntry(int ruleCount)
+    {
+        // Allocated on first use so that rules a client never matches cost nothing.
+        public RuleState?[] States { get; } = new RuleState?[ruleCount];
         public DateTimeOffset LastSeen { get; set; }
+    }
+
+    private sealed class RuleState
+    {
+        public Queue<DateTimeOffset> Counts { get; } = new();
+        public Queue<string> RecentPaths { get; } = new();
         public DateTimeOffset? BannedUntil { get; set; }
         public int BlockedCount { get; set; }
 
@@ -230,15 +264,9 @@ public class ClientBanStore : IClientBanStore
 
         public void RemoveCountsBefore(DateTimeOffset threshold)
         {
-            RemoveBefore(Errors, threshold);
-            RemoveBefore(Requests, threshold);
-        }
-
-        private static void RemoveBefore(Queue<DateTimeOffset> counter, DateTimeOffset threshold)
-        {
-            while (counter.TryPeek(out var oldest) && oldest <= threshold)
+            while (Counts.TryPeek(out var oldest) && oldest <= threshold)
             {
-                counter.Dequeue();
+                Counts.Dequeue();
             }
         }
     }

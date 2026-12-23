@@ -7,27 +7,27 @@ namespace Buzzard.Tests;
 public class ClientBanConfigTests
 {
     [Fact]
-    public void RequestCount_Extensions_IsNullWhenOmitted()
+    public void Rule_Extensions_IsNullWhenOmitted()
     {
         var config = Bind("{}");
 
-        Assert.Null(config.RequestCount.Extensions);
+        Assert.Null(config.Rules[0].Extensions);
     }
 
     [Theory]
     [InlineData("[]", new string[0])]
     [InlineData("[\"\"]", new[] { "" })]
     [InlineData("[\"\", \".html\"]", new[] { "", ".html" })]
-    public void RequestCount_Extensions_BindsFromJson(string json, string[] expected)
+    public void Rule_Extensions_BindsFromJson(string json, string[] expected)
     {
         var config = Bind($"{{\"Extensions\": {json}}}");
 
-        Assert.Equal(expected, config.RequestCount.Extensions);
+        Assert.Equal(expected, config.Rules[0].Extensions);
     }
 
-    private static ClientBanConfig Bind(string requestCountJson)
+    private static ClientBanConfig Bind(string ruleJson)
     {
-        var json = $"{{\"RequestCount\": {requestCountJson}}}";
+        var json = $"{{\"Rules\": [{ruleJson}]}}";
         var configuration = new ConfigurationBuilder()
             .AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json)))
             .Build();

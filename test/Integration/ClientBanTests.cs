@@ -55,7 +55,9 @@ public class ClientBanTests : IAsyncLifetime
     {
         await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
         {
-            ["Firewall:ClientBan:RequestCount:Enabled"] = "true",
+            ["Firewall:ClientBan:Rules:1:Name"] = "requests",
+            ["Firewall:ClientBan:Rules:1:Type"] = "Request",
+            ["Firewall:ClientBan:Rules:1:Threshold"] = "2",
         });
 
         Assert.Equal(StatusCodes.Status200OK, await SendAsync(factory, BannedClientIp, "/allowed.png"));
@@ -68,11 +70,22 @@ public class ClientBanTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task FailsToStartWithInvalidSettings()
+    public async Task FailsToStartWithoutRules()
     {
-        await using var factory = CreateFactory(ClientBanMode.Enforce, threshold: 0);
+        await using var factory = CreateFactory(ClientBanMode.Enforce, withRule: false, extraSettings: new()
+        {
+            ["Firewall:ClientBan:Threshold"] = "2",
+        });
 
         Assert.Throws<OptionsValidationException>(() => factory.Server);
+    }
+
+    [Fact]
+    public async Task StartsWithoutRulesWhenDisabled()
+    {
+        await using var factory = CreateFactory(ClientBanMode.Disabled, withRule: false);
+
+        Assert.Equal(StatusCodes.Status200OK, await SendAsync(factory, BannedClientIp, "/allowed"));
     }
 
     [Fact]
@@ -80,7 +93,7 @@ public class ClientBanTests : IAsyncLifetime
     {
         await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
         {
-            ["Firewall:ClientBan:PathRuleWeight"] = "2",
+            ["Firewall:ClientBan:Rules:0:PathRuleWeight"] = "2",
         });
 
         Assert.Equal(StatusCodes.Status403Forbidden, await SendAsync(factory, BannedClientIp, "/denied"));
@@ -94,7 +107,17 @@ public class ClientBanTests : IAsyncLifetime
     [InlineData("IPv4Prefix", "33")]
     [InlineData("IPv6Prefix", "0")]
     [InlineData("IPv6Prefix", "129")]
-    [InlineData("PathRuleWeight", "0")]
+    [InlineData("MaxTrackedClients", "0")]
+    [InlineData("Rules:0:Threshold", "0")]
+    [InlineData("Rules:0:WindowSeconds", "0")]
+    [InlineData("Rules:0:BanSeconds", "0")]
+    [InlineData("Rules:0:PathRuleWeight", "0")]
+    [InlineData("Rules:0:Name", "")]
+    [InlineData("Rules:0:Type", "")]
+    [InlineData("Rules:0:Methods:0", "GET")]
+    [InlineData("Rules:0:Extensions:0", "")]
+    [InlineData("Rules:0:ExcludedQueryKeys:0", "_rsc")]
+    [InlineData("Rules:1:Name", "ERRORS")]
     public async Task FailsToStartWithInvalidSetting(string key, string value)
     {
         await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
@@ -105,14 +128,33 @@ public class ClientBanTests : IAsyncLifetime
         Assert.Throws<OptionsValidationException>(() => factory.Server);
     }
 
-    private WebApplicationFactory<Program> CreateFactory(ClientBanMode mode, int threshold = 2, Dictionary<string, string?>? extraSettings = null)
+    [Theory]
+    [InlineData("CountedStatusCodes:0", "404")]
+    [InlineData("PathRuleWeight", "2")]
+    public async Task FailsToStartWithErrorSettingsOnRequestRule(string key, string value)
+    {
+        await using var factory = CreateFactory(ClientBanMode.Enforce, extraSettings: new()
+        {
+            ["Firewall:ClientBan:Rules:0:Type"] = "Request",
+            [$"Firewall:ClientBan:Rules:0:{key}"] = value,
+        });
+
+        Assert.Throws<OptionsValidationException>(() => factory.Server);
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(ClientBanMode mode, bool withRule = true, Dictionary<string, string?>? extraSettings = null)
     {
         var settings = new Dictionary<string, string?>
         {
             ["ForwardedHeaders:ClientIpHeader"] = ClientIpHeader,
             ["Firewall:ClientBan:Mode"] = mode.ToString(),
-            ["Firewall:ClientBan:Threshold"] = threshold.ToString(),
         };
+        if (withRule)
+        {
+            settings["Firewall:ClientBan:Rules:0:Name"] = "errors";
+            settings["Firewall:ClientBan:Rules:0:Type"] = "Error";
+            settings["Firewall:ClientBan:Rules:0:Threshold"] = "2";
+        }
         foreach (var (key, value) in extraSettings ?? [])
         {
             settings[key] = value;
