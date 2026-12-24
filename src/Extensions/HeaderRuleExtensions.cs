@@ -1,5 +1,6 @@
 using Buzzard.Models;
 using Buzzard.Services;
+using Microsoft.Extensions.Options;
 
 namespace Buzzard.Extensions;
 
@@ -25,11 +26,17 @@ public static class HeaderRuleExtensions
                     + "Pattern and Brand require LessThan or GreaterThanOrEqual, which must form a non-empty range and cannot be used with Exists or Contains.")
             .Validate(
                 config => config.Rules.SelectMany(rule => rule.Conditions).All(condition => condition.Pattern is null || IsValidPattern(condition.Pattern)),
-                "Firewall:Header:Rules Pattern must be a valid regular expression with a capture group, without lookarounds or backreferences.")
-            .ValidateOnStart();
+                "Firewall:Header:Rules Pattern must be a valid regular expression with a capture group, without lookarounds or backreferences.");
         services.AddSingleton<IHeaderValidator, HeaderValidator>();
 
         return services;
+    }
+
+    public static WebApplication ValidateHeaderRules(this WebApplication app)
+    {
+        // Resolve options before the host starts so that invalid settings fail fast.
+        _ = app.Services.GetRequiredService<IOptions<HeaderConfig>>().Value;
+        return app;
     }
 
     private static bool IsValidCondition(HeaderConditionConfig condition)

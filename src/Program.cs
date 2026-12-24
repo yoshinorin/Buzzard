@@ -16,6 +16,7 @@ builder.Services.AddClientBan(builder.Configuration);
 var app = builder.Build();
 app.UseClientIpForwarding();
 app.UseClientBan();
+app.ValidateHeaderRules();
 app.UseMiddleware<FirewallMiddleware>();
 app.MapReverseProxy();
 
