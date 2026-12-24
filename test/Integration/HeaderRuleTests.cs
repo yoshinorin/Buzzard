@@ -118,14 +118,11 @@ public class HeaderRuleTests : IAsyncLifetime
         return BuzzardFactory.Create(_backend.Address, settings);
     }
 
-    private static async Task<int> SendAsync(WebApplicationFactory<Program> factory, string path, string clientHints)
-    {
-        var context = await factory.Server.SendAsync(c =>
+    private static Task<int> SendAsync(WebApplicationFactory<Program> factory, string path, string clientHints) =>
+        factory.SendToCompletionAsync(c =>
         {
             c.Request.Method = HttpMethods.Get;
             c.Request.Path = path;
             c.Request.Headers["Sec-CH-UA"] = clientHints;
-        }, TestContext.Current.CancellationToken);
-        return context.Response.StatusCode;
-    }
+        });
 }

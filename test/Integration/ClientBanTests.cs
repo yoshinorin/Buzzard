@@ -173,15 +173,12 @@ public class ClientBanTests : IAsyncLifetime
         });
     }
 
-    private static async Task<int> SendAsync(WebApplicationFactory<Program> factory, string clientIp, string path)
-    {
-        var context = await factory.Server.SendAsync(c =>
+    private static Task<int> SendAsync(WebApplicationFactory<Program> factory, string clientIp, string path) =>
+        factory.SendToCompletionAsync(c =>
         {
             c.Request.Method = HttpMethods.Get;
             c.Request.Path = path;
             c.Connection.RemoteIpAddress = IPAddress.Parse(ProxyIp);
             c.Request.Headers[ClientIpHeader] = clientIp;
-        }, TestContext.Current.CancellationToken);
-        return context.Response.StatusCode;
-    }
+        });
 }

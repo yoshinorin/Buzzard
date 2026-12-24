@@ -59,4 +59,12 @@ public static class BuzzardFactory
             });
         });
     }
+
+    public static async Task<int> SendToCompletionAsync(this WebApplicationFactory<Program> factory, Action<HttpContext> configureContext)
+    {
+        var context = await factory.Server.SendAsync(configureContext, TestContext.Current.CancellationToken);
+        // SendAsync returns when the response starts. The body ends only after all middleware, including ClientBan counting, has finished.
+        await context.Response.Body.CopyToAsync(Stream.Null, TestContext.Current.CancellationToken);
+        return context.Response.StatusCode;
+    }
 }
