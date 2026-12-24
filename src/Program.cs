@@ -14,6 +14,7 @@ builder.Services.AddFirewall(builder.Configuration);
 builder.Services.AddClientBan(builder.Configuration);
 
 var app = builder.Build();
+app.LogVersion();
 app.UseClientIpForwarding();
 app.UseClientBan();
 app.ValidateHeaderRules();

@@ -16,6 +16,12 @@ public static class LoggingExtensions
             .AddZLoggerConsole(options => ConfigureConsoleLogging(options, builder.Environment));
     }
 
+    public static WebApplication LogVersion(this WebApplication app)
+    {
+        app.Logger.LogInformation("Buzzard version: {Version}", typeof(LoggingExtensions).Assembly.GetName().Version?.ToString(3));
+        return app;
+    }
+
     private static void ConfigureFileLogging(ZLoggerRollingFileOptions options)
     {
         options.FilePathSelector = (timestamp, sequenceNumber) =>
